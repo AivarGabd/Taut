@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "project": "saas-starter",
+  "frontendRoot": ".",
+  "tsconfig": "tsconfig.json",
+  "clientEntryGlobs": [
+    "src/routes/**/*.tsx",
+    "src/components/**/*.tsx",
+    "src/hooks/**/*.ts"
+  ],
+  "ignoreGlobs": [
+    "**/*.test.ts",
+    "**/*.test.tsx",
+    "dist/**",
+    "node_modules/**"
+  ],
+  "zones": {
+    "protected": [
+      ".taut/**",
+      "AGENTS.md",
+      "src/lib/billing.ts",
+      "src/lib/serverFetch.ts",
+      "src/lib/auth.ts"
+    ],
+    "adminOnly": [
+      "src/routes/admin.*",
+      "src/pages/admin/**"
+    ],
+    "serverOnly": [
+      "src/lib/serverFetch.ts",
+      "src/lib/*.server.ts",
+      "src/lib/*.functions.ts"
+    ]
+  },
+  "antiCheat": {
+    "forbidInDiff": [
+      { "id": "no-new-as-any", "pattern": "\\bas\\s+any\\b", "message": "Do not bypass type verification with `as any`." },
+      { "id": "no-new-ts-ignore", "pattern": "@ts-(?:ignore|nocheck)", "message": "Do not silence TypeScript errors with @ts-ignore / @ts-nocheck." },
+      { "id": "no-empty-catch", "pattern": "catch\\s*(?:\\([^)]*\\))?\\s*\\{\\s*\\}", "message": "Empty catch block swallows errors silently." },
+      { "id": "no-skipped-tests", "pattern": "\\b(?:it|test|describe)\\.skip\\s*\\(", "message": "Do not disable tests with .skip()." }
+    ]
+  },
+  "dry": {
+    "scanGlobs": ["src/components/**/*.tsx", "src/lib/**/*.ts", "src/hooks/**/*.ts"],
+    "minTokens": 45,
+    "similarityThreshold": 0.62
+  }
+}

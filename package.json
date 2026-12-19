@@ -1,0 +1,26 @@
+{
+  "name": "taut",
+  "version": "0.1.0",
+  "description": "Type-Safety for AI — deterministic reality contracts, Architect-Lock, dead-end memory, DRY guard, and affected-test slicing.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AivarGabd/Taut.git"
+  },
+  "bin": {
+    "taut": "./src/cli.ts"
+  },
+  "scripts": {
+    "taut": "bun src/cli.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "typescript": "^6.0.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "vitest": "^4.1.12"
+  }
+}

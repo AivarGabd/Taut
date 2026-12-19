@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "decisions": [
+    {
+      "id": "bun-abort-signal-tls-hang",
+      "title": "Do not replace Promise.race timeout with AbortSignal.timeout under Bun",
+      "date": "2026-12-01",
+      "status": "active",
+      "scopes": ["src/lib/serverFetch.ts"],
+      "triedAndFailed": ["Using AbortSignal.timeout(ms) alone on fetch() in SSR loaders."],
+      "whyItFailed": "Hangs on stalled TLS handshakes and pins SSR streams open for 120s.",
+      "workingMethod": "Race setTimeout + AbortController across both fetch() headers and body buffering.",
+      "forbidPatterns": [
+        {
+          "scope": ["src/lib/serverFetch.ts"],
+          "pattern": "AbortSignal\\.timeout\\s*\\(",
+          "reason": "AbortSignal.timeout hangs on stalled TLS handshakes under Bun."
+        }
+      ]
+    }
+  ]
+}

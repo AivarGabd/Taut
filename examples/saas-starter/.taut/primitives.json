@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "primitives": [
+    {
+      "name": "fetchWithTimeout",
+      "path": "src/lib/serverFetch.ts",
+      "category": "server",
+      "purpose": "Deadline-bounded SSR fetch covering both headers and body buffering.",
+      "keywords": ["fetch", "timeout", "ssr", "http"],
+      "useInsteadOf": ["global fetch()", "AbortSignal.timeout()"]
+    }
+  ]
+}

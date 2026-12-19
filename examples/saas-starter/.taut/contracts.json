@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "contracts": [
+    {
+      "id": "server-fetch-boundary",
+      "severity": "error",
+      "kind": "boundary",
+      "title": "serverFetch.ts must only be imported by server functions (*.functions.ts)",
+      "targetFiles": ["src/lib/serverFetch.ts"],
+      "allowedImporters": ["src/lib/*.functions.ts"],
+      "forbidTransitiveFrom": ["src/components/**/*.tsx", "src/hooks/**/*.ts"],
+      "ignoreTypeOnlyImports": true,
+      "fixHint": "Call a server function instead of importing serverFetch.ts in client code."
+    },
+    {
+      "id": "bounded-ssr-fetch",
+      "severity": "error",
+      "kind": "effect",
+      "title": "Server functions must use fetchWithTimeout instead of bare global fetch()",
+      "scope": ["src/lib/*.functions.ts"],
+      "forbidCalls": ["fetch"],
+      "fixHint": "Use fetchWithTimeout(url, timeoutMs) so stalled upstreams cannot pin SSR workers."
+    },
+    {
+      "id": "no-process-env-in-client",
+      "severity": "error",
+      "kind": "taint",
+      "title": "process.env must not be read in client components or hooks",
+      "scope": ["src/components/**/*.tsx", "src/hooks/**/*.ts"],
+      "forbidMemberAccess": ["process.env"],
+      "fixHint": "Read secrets strictly on the server."
+    },
+    {
+      "id": "safari-15-no-lookbehind",
+      "severity": "error",
+      "kind": "syntax_floor",
+      "title": "No regex lookbehind in client code (crashes Safari < 16.4)",
+      "scope": ["src/components/**/*.tsx", "src/hooks/**/*.ts"],
+      "forbidRegexLookbehind": true,
+      "fixHint": "Rewrite the regex using capture groups or string checks."
+    }
+  ]
+}
