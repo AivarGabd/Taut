@@ -1,12 +1,14 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { buildAuditPack, buildBrief, findAffectedTests, findPrimitives } from '../src/brief.ts'
 import { queryDecisions, recordDecision } from '../src/decisions.ts'
-import { matchesGlob } from '../src/glob.ts'
+import { matchesGlob, walkFiles } from '../src/glob.ts'
 import { initTaut } from '../src/init.ts'
+import { handleToolCall } from '../src/mcp.ts'
+import { compileSafeRegex } from '../src/schema.ts'
 import { buildProjectGraph } from '../src/tsGraph.ts'
 import { findStructuralClones, loadTautBundle, runTautCheck } from '../src/verifier.ts'
 
@@ -42,7 +44,10 @@ const BASE_TAUT_FILES: Record<string, string> = {
       jsx: 'react-jsx',
       module: 'ESNext',
       moduleResolution: 'bundler',
-      paths: { '#/*': ['./src/*'] },
+      paths: {
+        '#/*': ['./src/*'],
+        '@core/*': ['./src/core/*'],
+      },
     },
   }),
   '.taut/config.json': JSON.stringify({
@@ -51,7 +56,7 @@ const BASE_TAUT_FILES: Record<string, string> = {
     frontendRoot: '.',
     tsconfig: 'tsconfig.json',
     clientEntryGlobs: ['src/components/**/*.tsx'],
-    ignoreGlobs: ['**/*.test.ts', '**/*.test.tsx'],
+    ignoreGlobs: ['**/*.test.ts', '**/*.test.tsx', 'tests/**'],
     zones: {
       protected: ['.taut/**', 'src/lib/serverFetch.ts', 'src/lib/mediaPolicy.ts'],
       adminOnly: ['src/admin/**'],
@@ -78,7 +83,7 @@ const BASE_TAUT_FILES: Record<string, string> = {
         severity: 'error',
         kind: 'boundary',
         title: 'serverFetch only in *.functions.ts',
-        targetFiles: ['src/lib/serverFetch.ts'],
+        targetFiles: ['src/lib/serverFetch.ts', 'src/core/serverOnly.ts'],
         allowedImporters: ['src/lib/*.functions.ts'],
         forbidTransitiveFrom: ['src/components/**/*.tsx'],
         ignoreTypeOnlyImports: true,
@@ -167,16 +172,28 @@ afterEach(() => {
   }
 })
 
-describe('glob matcher', () => {
+describe('glob matcher & symlink safety (T-03)', () => {
   it('matches nested and flat patterns', () => {
     expect(matchesGlob('src/lib/serverFetch.ts', 'src/lib/*.ts')).toBe(true)
     expect(matchesGlob('src/pages/home/HomeFeed.tsx', 'src/pages/**/*.tsx')).toBe(true)
     expect(matchesGlob('src/routes/admin.users.tsx', 'src/routes/admin.*')).toBe(true)
     expect(matchesGlob('src/routes/index.tsx', 'src/routes/admin.*')).toBe(false)
   })
+
+  it('ignores symlinks/junctions pointing outside root and cyclic parent symlinks', () => {
+    const outsideDir = makeFixtureRepo({ 'secret.ts': 'export const secret = 1\n' })
+    const dir = makeFixtureRepo({ 'src/ok.ts': 'export const ok = 1\n' })
+
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    symlinkSync(outsideDir, join(dir, 'src/escape-link'), linkType)
+    symlinkSync(dir, join(dir, 'src/parent-loop'), linkType)
+
+    const files = walkFiles(dir, new Set(['.ts']))
+    expect(files).toEqual(['src/ok.ts'])
+  })
 })
 
-describe('taut init', () => {
+describe('taut init & runtime schema validation', () => {
   it('scaffolds .taut files without overwriting existing config', () => {
     const dir = makeFixtureRepo({
       'package.json': JSON.stringify({ name: 'acme-saas' }),
@@ -189,9 +206,24 @@ describe('taut init', () => {
     expect(second.created).toHaveLength(0)
     expect(second.skipped).toHaveLength(4)
   })
+
+  it('throws a clear runtime schema error when .taut/contracts.json has an invalid field', () => {
+    const dir = makeFixtureRepo({
+      ...BASE_TAUT_FILES,
+      '.taut/contracts.json': JSON.stringify({
+        version: 1,
+        contracts: [{ id: 'broken', severity: 'error', kind: 'unknown_kind', title: 'Bad', fixHint: 'Fix' }],
+      }),
+    })
+    expect(() => loadTautBundle(dir)).toThrow(/unknown contract kind/i)
+  })
+
+  it('rejects catastrophic nested-quantifier ReDoS regexes before compiling', () => {
+    expect(() => compileSafeRegex('(a+)+$', 'test')).toThrow(/nested-quantifier/i)
+  })
 })
 
-describe('Taut deterministic verifier', () => {
+describe('Taut deterministic verifier & adversarial regressions', () => {
   it('passes a clean fixture and allows type-only imports from server modules', () => {
     const dir = makeFixtureRepo({
       ...BASE_TAUT_FILES,
@@ -253,7 +285,62 @@ describe('Taut deterministic verifier', () => {
     ])
   })
 
-  it('enforces Architect-Lock and Anti-Cheat in builder mode on git diffs', () => {
+  it('catches AST effect & taint bypasses: globalThis.fetch, local alias, fetch.call, process["env"], destructuring (T-05)', () => {
+    const dir = makeFixtureRepo({
+      ...BASE_TAUT_FILES,
+      'src/lib/mediaPolicy.ts': 'export function allowVpsProxyFallback(): boolean { return false }\n',
+      'src/lib/sneaky.functions.ts': [
+        'export async function a(u: string) { return globalThis.fetch(u) }',
+        'export async function b(u: string) { const req = fetch; return req(u) }',
+        'export async function c(u: string) { return fetch.call(globalThis, u) }',
+      ].join('\n'),
+      'src/components/SneakyEnv.tsx': [
+        'export function SneakyEnv() {',
+        '  const { env } = process',
+        "  const b = process['env'].TOKEN",
+        '  return <div>{env.API_KEY}{b}</div>',
+        '}',
+      ].join('\n'),
+    })
+
+    const report = runTautCheck({ rootDir: dir, includeBackend: false })
+    const effectHits = report.violations.filter((v) => v.ruleId === 'bounded-ssr-fetch')
+    const taintHits = report.violations.filter((v) => v.ruleId === 'no-env-in-client')
+    expect(effectHits.length).toBe(3)
+    expect(taintHits.length).toBe(2)
+  })
+
+  it('resolves custom tsconfig path aliases (@core/*) and CommonJS require() in boundary checks (T-06)', () => {
+    const dir = makeFixtureRepo({
+      ...BASE_TAUT_FILES,
+      'src/lib/mediaPolicy.ts': 'export function allowVpsProxyFallback(): boolean { return false }\n',
+      'src/core/serverOnly.ts': 'export const secretDb = () => "db"\n',
+      'src/components/AliasLeak.tsx':
+        "import { secretDb } from '@core/serverOnly'\nexport const AliasLeak = () => <div>{secretDb()}</div>\n",
+      'src/components/CjsLeak.tsx':
+        "const srv = require('../core/serverOnly')\nexport const CjsLeak = () => <div>{String(srv)}</div>\n",
+    })
+
+    const report = runTautCheck({ rootDir: dir, includeBackend: false })
+    const files = new Set(
+      report.violations.filter((v) => v.ruleId === 'server-fetch-boundary').map((v) => v.file),
+    )
+    expect(files.has('src/components/AliasLeak.tsx')).toBe(true)
+    expect(files.has('src/components/CjsLeak.tsx')).toBe(true)
+  })
+
+  it('fails closed in Builder Mode when git is unavailable (T-01)', () => {
+    const dir = makeFixtureRepo({
+      ...BASE_TAUT_FILES,
+      'src/lib/mediaPolicy.ts': 'export function allowVpsProxyFallback(): boolean { return false }\n',
+    })
+    // Not a git repo -> builder mode must FAIL closed instead of silently passing.
+    const report = runTautCheck({ rootDir: dir, mode: 'builder', includeBackend: false })
+    expect(report.passed).toBe(false)
+    expect(report.violations.some((v) => v.ruleId === 'git:diff-unavailable')).toBe(true)
+  })
+
+  it('checks untracked new files, multiline empty catch, protected edits, and commit range --base (T-01, T-02)', () => {
     const dir = makeFixtureRepo(
       {
         ...BASE_TAUT_FILES,
@@ -264,17 +351,91 @@ describe('Taut deterministic verifier', () => {
       true,
     )
 
-    writeFileSync(join(dir, 'src/lib/serverFetch.ts'), 'export const ok = false\n', 'utf8')
+    // 1. Untracked new `.tsx` file with `as any` and multiline empty catch (not yet `git add`ed)
     writeFileSync(
-      join(dir, 'src/components/Widget.tsx'),
-      'export function Widget(x: unknown) { return <span>{(x as any).n}</span> }\n',
+      join(dir, 'src/components/UntrackedSneak.tsx'),
+      [
+        'export function UntrackedSneak(data: unknown) {',
+        '  try {',
+        '    return <span>{(data as any).secret}</span>',
+        '  } catch (err) {',
+        '',
+        '  }',
+        '  return null',
+        '}',
+      ].join('\n'),
       'utf8',
     )
+    // 2. Edit protected file
+    writeFileSync(join(dir, 'src/lib/serverFetch.ts'), 'export const ok = false\n', 'utf8')
 
     const report = runTautCheck({ rootDir: dir, mode: 'builder', includeBackend: false })
     expect(report.passed).toBe(false)
     expect(report.violations.some((v) => v.ruleId === 'architect-lock:protected-zone')).toBe(true)
-    expect(report.violations.some((v) => v.ruleId === 'anti-cheat:no-new-as-any')).toBe(true)
+    expect(
+      report.violations.some(
+        (v) => v.ruleId === 'anti-cheat:no-new-as-any' && v.file === 'src/components/UntrackedSneak.tsx',
+      ),
+    ).toBe(true)
+    expect(
+      report.violations.some(
+        (v) => v.ruleId === 'anti-cheat:no-empty-catch' && v.file === 'src/components/UntrackedSneak.tsx',
+      ),
+    ).toBe(true)
+
+    // 3. Commit the change and verify commit-range checking via `--base HEAD~1`
+    execFileSync('git', ['add', '.'], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] })
+    execFileSync('git', ['commit', '-m', 'builder commit'], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] })
+
+    const rangeReport = runTautCheck({
+      rootDir: dir,
+      mode: 'builder',
+      baseRef: 'HEAD~1',
+      includeBackend: false,
+    })
+    expect(rangeReport.passed).toBe(false)
+    expect(rangeReport.violations.some((v) => v.ruleId === 'architect-lock:protected-zone')).toBe(true)
+    expect(rangeReport.violations.some((v) => v.ruleId === 'anti-cheat:no-new-as-any')).toBe(true)
+  })
+
+  it('enforces server-pinned builder mode in MCP even when caller requests architect (T-04)', () => {
+    const dir = makeFixtureRepo(
+      {
+        ...BASE_TAUT_FILES,
+        'src/lib/serverFetch.ts': 'export const ok = true\n',
+        'src/lib/mediaPolicy.ts': 'export function allowVpsProxyFallback(): boolean { return false }\n',
+      },
+      true,
+    )
+    writeFileSync(join(dir, 'src/lib/serverFetch.ts'), 'export const ok = false\n', 'utf8')
+
+    // Caller tries to self-escalate to `architect`, but server is pinned to `builder`.
+    const checkRes = handleToolCall(
+      dir,
+      'taut_check',
+      { mode: 'architect', includeBackend: false },
+      { pinnedMode: 'builder' },
+    )
+    expect(checkRes.isError).toBe(true)
+    const parsed = JSON.parse(checkRes.content[0].text) as { mode: string; passed: boolean }
+    expect(parsed.mode).toBe('builder')
+    expect(parsed.passed).toBe(false)
+
+    // Builder-pinned server also blocks modifying `.taut/decisions.json`.
+    const recRes = handleToolCall(
+      dir,
+      'taut_record_decision',
+      {
+        id: 'x',
+        title: 'x',
+        scopes: ['src/**'],
+        triedAndFailed: ['a'],
+        whyItFailed: 'b',
+        workingMethod: 'c',
+      },
+      { pinnedMode: 'builder' },
+    )
+    expect(recRes.isError).toBe(true)
   })
 
   it('detects structural DRY clones even when identifiers are renamed', () => {
@@ -313,19 +474,22 @@ describe('Taut deterministic verifier', () => {
     expect(clones[0].similarity).toBeGreaterThanOrEqual(0.9)
   })
 
-  it('finds only transitively affected unit tests via reverse import graph', () => {
+  it('finds affected unit tests in BOTH co-located files and tests/unit/ even with default taut init config (T-07)', () => {
     const dir = makeFixtureRepo({
-      ...BASE_TAUT_FILES,
+      'package.json': JSON.stringify({ name: 'acme' }),
+      'tsconfig.json': BASE_TAUT_FILES['tsconfig.json'],
       'src/lib/price.ts': 'export const addTax = (n: number) => n * 1.2\n',
       'src/lib/cart.ts': "import { addTax } from '#/lib/price'\nexport const total = (n: number) => addTax(n)\n",
       'src/lib/cart.test.ts': "import { total } from './cart'\nexport const t = total(10)\n",
+      'tests/unit/billing.test.ts': "import { addTax } from '#/lib/price'\nexport const b = addTax(5)\n",
       'src/lib/unrelated.ts': 'export const x = 1\n',
       'src/lib/unrelated.test.ts': "import { x } from './unrelated'\nexport const u = x\n",
     })
+    initTaut(dir)
 
     const affected = findAffectedTests(dir, { files: ['src/lib/price.ts'] })
-    expect(affected.affectedTests).toEqual(['src/lib/cart.test.ts'])
-    expect(affected.totalTestsInRepo).toBe(2)
+    expect(affected.affectedTests).toEqual(['src/lib/cart.test.ts', 'tests/unit/billing.test.ts'])
+    expect(affected.totalTestsInRepo).toBe(3)
   })
 
   it('slices briefs, finds primitives, builds audit packs, and persists new dead-end decisions', () => {

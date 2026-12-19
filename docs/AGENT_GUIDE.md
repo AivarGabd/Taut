@@ -34,19 +34,20 @@ Taut intentionally avoids calling LLMs during verification. Every result is comp
 * **Structural AST Shingling (DRY detector):** For each exported component, hook, or function, normalizes identifiers/literals (`ID`, `STR`, `NUM`), keeps structural control flow (`IfStatement`, `ForOfStatement`, `ReturnStatement`), HTML tags (`JSX:div`, `JSX:button`), and React hooks (`CALL:useEffect`, `CALL:useState`), then builds 5-gram shingle sets and computes Jaccard similarity. Two copy-pasted components match (>90%) even if every variable and component name was renamed.
 
 ### B. Deterministic Verification Passes (`src/verifier.ts`)
-`taut check` executes up to 9 independent passes in a single sub-second run:
-1. **`boundary`** — checks direct `allowedImporters` and transitive `forbidTransitiveFrom` reachability, outputting the exact witness path (`Component.tsx -> helper.ts -> serverFetch.ts`).
-2. **`effect`** — AST walk flagging forbidden bare calls (e.g., global `fetch()` inside SSR server functions where `fetchWithTimeout()` is mandatory).
-3. **`taint`** — AST walk flagging forbidden helper calls (e.g., raw provider-label helpers in public UI) and forbidden member accesses (e.g., `process.env` inside client hooks/components).
-4. **`invariant`** — AST soundness check verifying that a policy function (e.g., `allowVpsProxyFallback` or `serverPlaybackAllowed`) unconditionally returns an exact literal (`false`) with no conditional branches, overrides, or throws.
+`taut check` validates `.taut/*.json` at load time (`src/schema.ts`, rejecting malformed schemas and nested-quantifier ReDoS regexes) and executes up to 9 independent passes in a single sub-second run:
+1. **`boundary`** — checks direct `allowedImporters` and transitive `forbidTransitiveFrom` reachability across ESM imports, dynamic `import()`, all `tsconfig.json` `paths` aliases, and CommonJS `require()`, outputting the exact witness path (`Component.tsx -> helper.ts -> serverFetch.ts`).
+2. **`effect`** — AST pattern + file-local alias walk flagging forbidden calls (`fetch()`, `globalThis.fetch()`, `window.fetch()`, `fetch.call()`, and `const req = fetch; req()`). *Note: cross-file dynamic callback aliasing requires full TypeChecker dataflow (v0.2).*
+3. **`taint`** — AST pattern + file-local alias walk flagging restricted helper calls and member access (`process.env`, `process['env']`, `const { env } = process`, and local aliases like `const p = process; p.env`). *Note: full interprocedural source→sink semantic taint is planned for v0.2.*
+4. **`invariant`** — literal-return AST guard verifying that a named top-level policy function (e.g., `allowVpsProxyFallback`) unconditionally returns an exact literal (`false`) with no branches or overrides. *Note: general business/money SMT proofs are on the v0.3 roadmap.*
 5. **`syntax_floor`** — AST walk inspecting both regex literals (`/(?<=...)/`) and `new RegExp("...")` literals for syntax that crashes older browsers (e.g., Safari < 16.4 / iOS 15).
-6. **`pattern`** — line-level regex enforcement across TS/TSX/CSS (e.g., banning CSS `color-mix()` for Safari 15 or banning raw IPv4/secrets in tracked history registries).
-7. **`backend_scan`** — optional cross-repo scanner for sibling Python/SQL backends (`backendRoot` in `.taut/config.json`) flagging potential N+1 DB calls inside Python `for`/`while` loops and `StreamingResponse` proxy routes.
+6. **`pattern`** — line-level safe-regex enforcement across `.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs/.css`.
+7. **`backend_scan`** — optional heuristic Python scanner for sibling backend repositories (`backendRoot` in `.taut/config.json`) flagging potential N+1 DB calls inside Python `for`/`while` loops and FastAPI `StreamingResponse` proxy routes. *Note: does not parse SQL files yet; Python detection is indentation/regex heuristic.*
 8. **Dead-End Stop Triggers (`.taut/decisions.json`)** — scans non-comment lines in scoped files for regexes representing previously tried & failed approaches. If triggered, blocks the edit and prints the exact historical root cause and proven working method.
-9. **Architect-Lock & Anti-Cheat (`git diff`)** — inspects current working-tree/staged changes:
+9. **Architect-Lock Detector & Anti-Cheat (`git diff` + untracked files)** — inspects current working-tree, staged, commit-range (`--base`), and **untracked new files** (fail-closed if git is unavailable in `builder`/`--diff` mode):
    * In **`--mode builder`**, any edit to `zones.protected` is a hard error (`architect-lock:protected-zone`).
-   * On newly added non-comment diff lines, catches newly introduced `as any`, `@ts-ignore` / `@ts-nocheck`, empty `catch {}`, and disabled `.skip()` tests (errors in `builder` mode, warnings in `architect` mode).
+   * On newly added non-comment lines and untracked files, catches newly introduced `as any`, `@ts-ignore` / `@ts-nocheck`, single- or multiline empty `catch` blocks (via AST `CatchClause`), and disabled `.skip()` tests.
    * With **`--dry-new`**, compares newly created files against existing exported symbols using AST shingles and warns if a new file structurally duplicates an existing component/helper.
+   * *Security note:* Architect-Lock is a **post-edit/CI detector**, not an OS filesystem sandbox. Pin `--mode builder` (`TAUT_MODE=builder`) on the MCP server for worker agents, and pair with Git pre-commit hooks + CI branch protection for hard enforcement.
 
 ---
 

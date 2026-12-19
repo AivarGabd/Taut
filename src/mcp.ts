@@ -25,6 +25,14 @@ interface JsonRpcResponse {
   error?: { code: number; message: string }
 }
 
+export interface McpServerOptions {
+  /**
+   * When pinned by the host (via `taut mcp --mode builder` or `TAUT_MODE=builder`),
+   * the MCP server enforces this mode and ignores any agent attempt to self-escalate.
+   */
+  pinnedMode?: TautMode
+}
+
 const TOOLS = [
   {
     name: 'taut_brief',
@@ -49,22 +57,26 @@ const TOOLS = [
   {
     name: 'taut_check',
     description:
-      'Call AFTER editing code. Runs deterministic (<1s, 0 LLM tokens) verification over boundaries, taint, effects, invariants, browser syntax floor, dead-end stop triggers, Architect-Lock protected zones (in builder mode), anti-cheat diff checks, and DRY clone detection on new files.',
+      'Call AFTER editing code. Runs deterministic (<1s, 0 LLM tokens) verification over boundaries, AST effects/taint, literal-return invariants, browser syntax floor, dead-end stop triggers, Architect-Lock detector (in builder mode), anti-cheat diff/untracked checks, and DRY clone detection on new files. Note: if the MCP server was launched with `--mode builder` or `TAUT_MODE=builder`, mode is server-pinned and cannot be escalated by tool arguments.',
     inputSchema: {
       type: 'object',
       properties: {
         mode: {
           type: 'string',
           enum: ['architect', 'builder'],
-          description: 'Use "builder" for cheap/worker models to enforce protected Architect-Lock zones and strict anti-cheat errors.',
+          description: 'Requested check mode (ignored when the MCP server is externally pinned to builder mode).',
         },
         diffOnly: {
           type: 'boolean',
           description: 'Restrict reported violations to currently changed files plus lock/anti-cheat checks.',
         },
+        baseRef: {
+          type: 'string',
+          description: 'Optional git base ref for commit-range verification.',
+        },
         includeBackend: {
           type: 'boolean',
-          description: 'Also run cross-repo Python/SQL suspect scan on backendRoot (default: true).',
+          description: 'Also run heuristic Python backend scan on backendRoot (default: true).',
         },
         includeDryNewFiles: {
           type: 'boolean',
@@ -110,7 +122,7 @@ const TOOLS = [
   {
     name: 'taut_audit',
     description:
-      'Generates a compact deterministic X-Ray Audit Pack (violations, structural DRY clones, explicit `any` hotspots, oversized files, cross-repo backend N+1/proxy suspects) so a frontier model can audit the project without scanning hundreds of files manually.',
+      'Generates a compact deterministic X-Ray Audit Pack (violations, structural DRY clones, explicit `any` hotspots, oversized files, heuristic Python backend suspects) so a frontier model can audit the project without scanning hundreds of files manually.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -162,10 +174,21 @@ function textResult(text: string, isError = false) {
   }
 }
 
-function handleToolCall(
+export function resolveEffectiveMcpMode(
+  requested: unknown,
+  pinnedMode?: TautMode,
+): TautMode {
+  if (pinnedMode) return pinnedMode
+  const envMode = process.env.TAUT_MODE?.trim().toLowerCase()
+  if (envMode === 'builder' || envMode === 'architect') return envMode
+  return requested === 'builder' ? 'builder' : 'architect'
+}
+
+export function handleToolCall(
   rootDir: string,
   name: string,
   args: Record<string, unknown>,
+  options: McpServerOptions = {},
 ) {
   switch (name) {
     case 'taut_brief': {
@@ -176,11 +199,12 @@ function handleToolCall(
       return textResult(fmt === 'json' ? JSON.stringify(brief, null, 2) : formatBriefMarkdown(brief))
     }
     case 'taut_check': {
-      const mode: TautMode = args.mode === 'builder' ? 'builder' : 'architect'
+      const mode = resolveEffectiveMcpMode(args.mode, options.pinnedMode)
       const report = runTautCheck({
         rootDir,
         mode,
         diffOnly: Boolean(args.diffOnly),
+        baseRef: typeof args.baseRef === 'string' ? args.baseRef : undefined,
         includeBackend: args.includeBackend !== false,
         includeDryNewFiles: args.includeDryNewFiles !== false,
       })
@@ -203,6 +227,12 @@ function handleToolCall(
       return textResult(fmt === 'json' ? JSON.stringify(pack, null, 2) : formatAuditMarkdown(pack))
     }
     case 'taut_record_decision': {
+      if (options.pinnedMode === 'builder') {
+        return textResult(
+          'Builder-pinned MCP server cannot modify `.taut/decisions.json`. Escalate to Architect mode.',
+          true,
+        )
+      }
       const scopes = Array.isArray(args.scopes) ? args.scopes.map(String) : []
       const triedAndFailed = Array.isArray(args.triedAndFailed) ? args.triedAndFailed.map(String) : []
       const forbidPattern = typeof args.forbidPattern === 'string' && args.forbidPattern.trim()
@@ -233,7 +263,7 @@ function handleToolCall(
   }
 }
 
-export function startMcpServer(rootDir: string): void {
+export function startMcpServer(rootDir: string, options: McpServerOptions = {}): void {
   const absRoot = resolve(rootDir)
   let useContentLength = false
   let buffer = ''
@@ -273,7 +303,7 @@ export function startMcpServer(rootDir: string): void {
           result: {
             protocolVersion,
             capabilities: { tools: {} },
-            serverInfo: { name: 'taut-mcp', version: '0.1.0' },
+            serverInfo: { name: 'taut-mcp', version: '0.1.1' },
           },
         })
         return
@@ -292,7 +322,7 @@ export function startMcpServer(rootDir: string): void {
           req.params?.arguments && typeof req.params.arguments === 'object'
             ? (req.params.arguments as Record<string, unknown>)
             : {}
-        const result = handleToolCall(absRoot, toolName, toolArgs)
+        const result = handleToolCall(absRoot, toolName, toolArgs, options)
         send({ jsonrpc: '2.0', id, result })
         return
       }

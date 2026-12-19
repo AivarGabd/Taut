@@ -1,7 +1,7 @@
 {
   "name": "taut",
-  "version": "0.1.0",
-  "description": "Type-Safety for AI — deterministic reality contracts, Architect-Lock, dead-end memory, DRY guard, and affected-test slicing.",
+  "version": "0.1.1",
+  "description": "Token Saver & Type-Safety for AI — sub-second deterministic guardrails, dead-end memory, DRY guard, affected-test slicing, and MCP.",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {

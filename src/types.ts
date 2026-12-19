@@ -167,7 +167,7 @@ export interface PrimitivesFile {
 
 export interface Violation {
   ruleId: string
-  category: 'contract' | 'dead-end' | 'architect-lock' | 'anti-cheat' | 'dry' | 'backend'
+  category: 'contract' | 'dead-end' | 'architect-lock' | 'anti-cheat' | 'dry' | 'backend' | 'git'
   severity: Severity
   file: string
   line?: number
@@ -189,6 +189,7 @@ export interface CheckOptions {
 export interface CheckReport {
   project: string
   mode: TautMode
+  diffSource: string
   durationMs: number
   filesScanned: number
   contractsChecked: number

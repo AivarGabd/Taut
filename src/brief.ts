@@ -300,13 +300,16 @@ export function findAffectedTests(
   const absRoot = resolve(rootDir)
   const { config } = loadTautBundle(absRoot)
 
-  // Include *.test.ts(x) in the graph so reverse imports reach tests directly, skipping e2e/dist.
-  const graphIgnore = config.ignoreGlobs.filter(
-    (g) => !g.includes('.test.') && !g.includes('.spec.'),
-  )
+  // Build a dedicated test-inclusive graph: keep build/e2e ignores, but do not exclude unit tests in `tests/**` or `*.test.*`.
+  const graphIgnore = config.ignoreGlobs.filter((g) => {
+    const lower = g.toLowerCase()
+    if (lower.includes('.test.') || lower.includes('.spec.')) return false
+    if (lower === 'tests/**' || lower === 'test/**' || lower === '__tests__/**') return false
+    return true
+  })
   const graph = buildProjectGraph(absRoot, {
     tsconfig: config.tsconfig,
-    ignoreGlobs: [...graphIgnore, 'tests/e2e/**'],
+    ignoreGlobs: [...graphIgnore, 'tests/e2e/**', '**/e2e/**'],
   })
 
   const changedFiles =

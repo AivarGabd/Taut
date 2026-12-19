@@ -17,15 +17,16 @@ bun src/cli.ts check --root examples/saas-starter
 | File | Responsibility |
 | --- | --- |
 | `src/types.ts` | All shared JSON schemas and report types (`TautConfig`, 7 `Contract` kinds, `DecisionRecord`, `PrimitiveRecord`, `CheckReport`, `BriefReport`, `AffectedReport`, `AuditReport`). |
-| `src/glob.ts` | Zero-dependency POSIX glob matcher (`**`, `*`, `?`, `{a,b}`) and directory walker skipping build/venv/node_modules trees. |
-| `src/tsGraph.ts` | Parses TS/TSX/JS modules via `ts.createSourceFile` + `ts.resolveModuleName` (using target repo's `tsconfig.json` path aliases). Separates `runtimeImports` from `typeImports`, runs BFS `shortestRuntimePath` (stopping at framework RPC stubs `*.functions.ts`), runs `findReverseImpact` for affected tests, and computes normalized AST 5-gram shingles for structural DRY clone detection. |
-| `src/verifier.ts` | Runs all 7 contract evaluators (`boundary`, `effect`, `taint`, `invariant`, `syntax_floor`, `pattern`, `backend_scan`), active dead-end stop triggers from `.taut/decisions.json`, `git diff` Architect-Lock & Anti-Cheat checks (`--mode builder`), and new-file DRY clone detection. |
-| `src/brief.ts` | Implements `buildBrief` (~2 KiB context slicer), `findPrimitives` (canonical map + live exports), `findAffectedTests` (reverse import graph to impacted `*.test.*`), and `buildAuditPack` (zero-token X-Ray audit report). |
+| `src/schema.ts` | Runtime JSON schema validation for `.taut/{config,contracts,decisions,primitives}.json` and ReDoS-safe regex compilation (`compileSafeRegex`). |
+| `src/glob.ts` | Zero-dependency POSIX glob matcher (`**`, `*`, `?`, `{a,b}`) and `lstat`-based symlink-safe directory walker preventing cyclic recursion and root escape. |
+| `src/tsGraph.ts` | Parses TS/TSX/JS/MJS/CJS modules via `ts.createSourceFile` + `ts.resolveModuleName` (supporting all custom `tsconfig.json` `paths` aliases and CommonJS `require()`). Separates `runtimeImports` from `typeImports`, runs BFS `shortestRuntimePath` (stopping at `*.functions.ts` RPC stubs), runs `findReverseImpact` for affected tests, and computes normalized AST 5-gram shingles for structural DRY clone detection. |
+| `src/verifier.ts` | Runs all 7 contract evaluators (`boundary`, `effect`, `taint`, `invariant`, `syntax_floor`, `pattern`, heuristic Python `backend_scan`), active dead-end stop triggers from `.taut/decisions.json`, fail-closed `git diff` + untracked-file Architect-Lock & AST Anti-Cheat checks (`--mode builder`), and new-file DRY clone detection. |
+| `src/brief.ts` | Implements `buildBrief` (~2 KiB context slicer), `findPrimitives` (canonical map + live exports), `findAffectedTests` (reverse import graph across co-located tests and `tests/**` unit suites), and `buildAuditPack` (zero-token X-Ray audit report). |
 | `src/decisions.ts` | Reads, searches, validates, and persists Dead-End & Playbook entries in `.taut/decisions.json`. |
 | `src/init.ts` | Scaffolds `.taut/{config,contracts,decisions,primitives}.json` in any target repo without overwriting existing files. |
-| `src/mcp.ts` | Zero-dependency JSON-RPC 2.0 stdio MCP server (`taut-mcp`) supporting both newline-delimited and `Content-Length` framing. Exposes 6 tools (`taut_brief`, `taut_check`, `taut_affected`, `taut_find_primitive`, `taut_audit`, `taut_record_decision`). |
+| `src/mcp.ts` | Zero-dependency JSON-RPC 2.0 stdio MCP server (`taut-mcp`) with host-pinned mode enforcement (`--mode builder` / `TAUT_MODE=builder`). Exposes 6 tools (`taut_brief`, `taut_check`, `taut_affected`, `taut_find_primitive`, `taut_audit`, `taut_record_decision`). |
 | `src/cli.ts` | Human & JSON CLI entrypoint (`#!/usr/bin/env bun`). |
-| `tests/taut.test.ts` | End-to-end fixture tests using isolated temp repos (including real `git` diffs for Architect-Lock and Anti-Cheat). |
+| `tests/taut.test.ts` | End-to-end fixture & regression tests using isolated temp repos (including real `git` diffs, untracked files, symlinks, custom aliases, CommonJS, and pinned MCP checks). |
 
 ## Hard Engineering Rules for Taut Itself
 

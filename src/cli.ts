@@ -59,7 +59,7 @@ function printCheckHuman(report: CheckReport) {
   console.log(
     `[Taut ${badge}] project=${report.project} mode=${report.mode} files=${report.filesScanned} contracts=${report.contractsChecked} decisions=${report.decisionsChecked} time=${report.durationMs}ms`,
   )
-  console.log(`Errors: ${report.errorCount} | Warnings: ${report.warnCount}`)
+  console.log(`Diff: ${report.diffSource} | Errors: ${report.errorCount} | Warnings: ${report.warnCount}`)
 
   if (report.violations.length === 0) {
     console.log('All invariants, boundaries, and dead-end locks verified.')
@@ -81,7 +81,7 @@ function printCheckHuman(report: CheckReport) {
 }
 
 function printHelp() {
-  console.log(`Taut — Type-Safety for AI (Contracts, Dead-End Memory, DRY Guard & Affected Tests)
+  console.log(`Taut — Token Saver & Deterministic Engineering Guard for AI-Coded Repos
 
 Usage:
   taut init [--force]
@@ -92,7 +92,7 @@ Usage:
   taut audit [--json] [--out <file>]
   taut decisions [filter] [--json]
   taut record --id <id> --title <t> --scope <glob> --failed <text> --why <text> --working <text> [--forbid <regex>] [--evidence <ref>]
-  taut mcp
+  taut mcp [--mode architect|builder]
 
 Common options:
   --root <dir>   Target repository root (defaults to current working directory)
@@ -126,7 +126,7 @@ function main() {
     }
 
     case 'check': {
-      const rawMode = getFlag(flags, 'mode')
+      const rawMode = getFlag(flags, 'mode') ?? process.env.TAUT_MODE
       const mode: TautMode = rawMode === 'builder' ? 'builder' : 'architect'
       const report = runTautCheck({
         rootDir,
@@ -254,7 +254,10 @@ function main() {
     }
 
     case 'mcp': {
-      startMcpServer(rootDir)
+      const rawMode = getFlag(flags, 'mode') ?? process.env.TAUT_MODE
+      const pinnedMode: TautMode | undefined =
+        rawMode === 'builder' ? 'builder' : rawMode === 'architect' ? 'architect' : undefined
+      startMcpServer(rootDir, { pinnedMode })
       return
     }
 

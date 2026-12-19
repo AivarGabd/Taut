@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { resolve, sep } from 'node:path'
 import ts from 'typescript'
 import { matchesAny, relPosix, toPosix, walkFiles } from './glob.ts'
 
@@ -33,7 +33,7 @@ export interface ProjectGraph {
   typeImporters: Map<string, Set<string>>
 }
 
-const TS_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs'])
+const TS_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'])
 
 function loadCompilerOptions(rootDir: string, tsconfigRel = 'tsconfig.json'): ts.CompilerOptions {
   const tsconfigPath = resolve(rootDir, tsconfigRel)
@@ -55,7 +55,7 @@ function loadCompilerOptions(rootDir: string, tsconfigRel = 'tsconfig.json'): ts
 function scriptKindFor(path: string): ts.ScriptKind {
   if (path.endsWith('.tsx')) return ts.ScriptKind.TSX
   if (path.endsWith('.jsx')) return ts.ScriptKind.JSX
-  if (path.endsWith('.js') || path.endsWith('.mjs')) return ts.ScriptKind.JS
+  if (path.endsWith('.js') || path.endsWith('.mjs') || path.endsWith('.cjs')) return ts.ScriptKind.JS
   return ts.ScriptKind.TS
 }
 
@@ -80,10 +80,32 @@ function isExportDeclarationTypeOnly(node: ts.ExportDeclaration): boolean {
   return false
 }
 
-/**
- * Produces normalized structural tokens from an AST subtree so two functions/components
- * with identical control-flow & JSX structure match even when identifiers are renamed.
- */
+function extractAliasPrefixes(compilerOptions: ts.CompilerOptions): string[] {
+  const prefixes = new Set<string>(['./', '../', '#/', '@/', '~/'])
+  if (compilerOptions.paths) {
+    for (const pattern of Object.keys(compilerOptions.paths)) {
+      const star = pattern.indexOf('*')
+      const prefix = star >= 0 ? pattern.slice(0, star) : pattern
+      if (prefix) prefixes.add(prefix)
+    }
+  }
+  return [...prefixes]
+}
+
+function shouldAttemptResolve(
+  specifier: string,
+  aliasPrefixes: string[],
+  hasBaseUrl: boolean,
+): boolean {
+  if (!specifier || specifier.startsWith('node:')) return false
+  if (specifier.startsWith('.')) return true
+  for (const prefix of aliasPrefixes) {
+    if (specifier === prefix || specifier.startsWith(prefix)) return true
+  }
+  // When tsconfig defines baseUrl, non-scoped local specifiers may resolve to workspace files.
+  return hasBaseUrl
+}
+
 function buildAstShingles(node: ts.Node, sourceFile: ts.SourceFile): { count: number; shingles: Set<string> } {
   const tokens: string[] = []
 
@@ -222,7 +244,15 @@ export function buildProjectGraph(
   options: { tsconfig?: string; ignoreGlobs?: string[]; scanRoots?: string[] } = {},
 ): ProjectGraph {
   const absRoot = resolve(rootDir)
+  let realRoot = absRoot
+  try {
+    realRoot = realpathSync(absRoot)
+  } catch {
+    // Keep absRoot when realpath is unavailable.
+  }
   const compilerOptions = loadCompilerOptions(absRoot, options.tsconfig)
+  const aliasPrefixes = extractAliasPrefixes(compilerOptions)
+  const hasBaseUrl = Boolean(compilerOptions.baseUrl)
   const resolutionHost: ts.ModuleResolutionHost = ts.sys
   const resolutionCache = ts.createModuleResolutionCache(
     absRoot,
@@ -241,9 +271,7 @@ export function buildProjectGraph(
   const typeImporters = new Map<string, Set<string>>()
 
   function resolveSpecifier(fromAbs: string, specifier: string): string | null {
-    if (!specifier.startsWith('.') && !specifier.startsWith('#/') && !specifier.startsWith('@/') && !specifier.startsWith('~/')) {
-      return null
-    }
+    if (!shouldAttemptResolve(specifier, aliasPrefixes, hasBaseUrl)) return null
     const res = ts.resolveModuleName(
       specifier,
       fromAbs,
@@ -254,7 +282,17 @@ export function buildProjectGraph(
     const resolvedFile = res.resolvedModule?.resolvedFileName
     if (!resolvedFile) return null
     if (resolvedFile.includes('node_modules')) return null
-    return relPosix(absRoot, resolvedFile)
+    // Ignore resolutions outside the target repository root.
+    let realResolved = resolve(resolvedFile)
+    try {
+      realResolved = realpathSync(realResolved)
+    } catch {
+      // Keep resolved path.
+    }
+    const normRoot = realRoot.toLowerCase()
+    const normResolved = realResolved.toLowerCase()
+    if (normResolved !== normRoot && !normResolved.startsWith(normRoot + sep)) return null
+    return relPosix(realRoot, realResolved)
   }
 
   function recordEdge(
@@ -313,11 +351,21 @@ export function buildProjectGraph(
         }
       } else if (
         ts.isCallExpression(node) &&
-        node.expression.kind === ts.SyntaxKind.ImportKeyword &&
         node.arguments.length === 1 &&
-        ts.isStringLiteral(node.arguments[0])
+        ts.isStringLiteral(node.arguments[0]) &&
+        (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+          (ts.isIdentifier(node.expression) && node.expression.text === 'require'))
       ) {
         const resolved = resolveSpecifier(absPath, node.arguments[0].text)
+        if (resolved) {
+          runtimeImports.add(resolved)
+        }
+      } else if (
+        ts.isImportEqualsDeclaration(node) &&
+        ts.isExternalModuleReference(node.moduleReference) &&
+        ts.isStringLiteral(node.moduleReference.expression)
+      ) {
+        const resolved = resolveSpecifier(absPath, node.moduleReference.expression.text)
         if (resolved) {
           runtimeImports.add(resolved)
         }

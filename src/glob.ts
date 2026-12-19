@@ -1,5 +1,5 @@
-import { readdirSync, statSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { lstatSync, readdirSync, realpathSync } from 'node:fs'
+import { join, relative, resolve, sep } from 'node:path'
 
 const SKIP_DIRS = new Set([
   'node_modules',
@@ -25,6 +25,12 @@ export function toPosix(filePath: string): string {
 
 export function relPosix(rootDir: string, absPath: string): string {
   return toPosix(relative(rootDir, absPath))
+}
+
+function isInsideRoot(realRoot: string, candidateReal: string): boolean {
+  const normRoot = realRoot.toLowerCase()
+  const normCandidate = candidateReal.toLowerCase()
+  return normCandidate === normRoot || normCandidate.startsWith(normRoot + sep)
 }
 
 function globToRegExp(pattern: string): RegExp {
@@ -95,12 +101,24 @@ export function matchesAny(filePath: string, patterns?: string[]): boolean {
   return patterns.some((pat) => matchesGlob(p, pat))
 }
 
+/**
+ * Safely walks files inside `rootDir` without following symlinks outside root
+ * or entering cyclic symlink/junction loops.
+ */
 export function walkFiles(
   rootDir: string,
   extensions: ReadonlySet<string>,
   ignoreGlobs: string[] = [],
 ): string[] {
   const absRoot = resolve(rootDir)
+  let realRoot: string
+  try {
+    realRoot = realpathSync(absRoot)
+  } catch {
+    return []
+  }
+
+  const visitedDirs = new Set<string>([realRoot.toLowerCase()])
   const results: string[] = []
 
   function visit(dir: string) {
@@ -115,11 +133,25 @@ export function walkFiles(
       const full = join(dir, name)
       let st
       try {
-        st = statSync(full)
+        st = lstatSync(full)
       } catch {
         continue
       }
+      // Never traverse symlinks (prevents infinite parent-dir recursion and escaping rootDir).
+      if (st.isSymbolicLink()) continue
+
       if (st.isDirectory()) {
+        let realDir: string
+        try {
+          realDir = realpathSync(full)
+        } catch {
+          continue
+        }
+        if (!isInsideRoot(realRoot, realDir)) continue
+        const key = realDir.toLowerCase()
+        if (visitedDirs.has(key)) continue
+        visitedDirs.add(key)
+
         const relDir = relPosix(absRoot, full)
         if (matchesAny(relDir + '/', ignoreGlobs)) continue
         visit(full)
