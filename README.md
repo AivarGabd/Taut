@@ -235,6 +235,12 @@ Add Taut as a local stdio MCP server so coding agents call it automatically befo
 * `taut_audit` — generates the compact X-Ray Audit Pack for frontier reviews.
 * `taut_record_decision` — persists newly solved dead-ends & working methods into `.taut/decisions.json`.
 
+### Built-in Agent Docs & Skill
+
+* **[`docs/AGENT_GUIDE.md`](docs/AGENT_GUIDE.md)** — complete guide for AI agents: why Taut exists, how the TS Compiler AST graph & verifiers work internally, the 6-step agent loop, full `.taut/*.json` schema reference (all 7 contract kinds), Architect vs. Builder escalation protocol, and anti-patterns.
+* **[`skills/taut/SKILL.md`](skills/taut/SKILL.md)** — drop-in Agent Skill (`name: taut`) ready for Antigravity, Codex, Claude Code, and Cursor.
+* **[`AGENTS.md`](AGENTS.md)** — architecture map and engineering rules for agents contributing to Taut itself.
+
 ---
 
 ## Repository Knowledge Base (`.taut/`)
